@@ -1,0 +1,26 @@
+# Render Blueprint: one web service (API + WebSocket + client), Postgres, Key Value (Redis).
+# Set LLM_API_KEY, ADMIN_EMAIL and ADMIN_PASSWORD in the dashboard after the first sync.
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: docker
+    plan: starter            # free instances sleep; the demo match must stay awake
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: JWT_SECRET, generateValue: true }
+      - { key: DATABASE_URL, fromDatabase: { name: krikbuzz-db, property: connectionString } }
+      - { key: REDIS_URL, fromService: { type: keyvalue, name: krikbuzz-redis, property: connectionString } }
+      - { key: ADMIN_EMAIL, sync: false }
+      - { key: ADMIN_PASSWORD, sync: false }
+      - { key: LLM_API_KEY, sync: false }
+      - { key: LLM_BASE_URL, value: 'https://api.groq.com/openai/v1' }
+      - { key: LLM_MODEL, value: openai/gpt-oss-20b }
+  - type: keyvalue
+    name: krikbuzz-redis
+    plan: starter
+    ipAllowList: []          # internal connections only
+    maxmemoryPolicy: allkeys-lru
+databases:
+  - name: krikbuzz-db
+    plan: basic-256mb
