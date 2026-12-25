@@ -108,16 +108,64 @@ export async function seedDemoActivity(matchId) {
   });
 }
 
+
 export async function addDemoOverChat(matchId, { innings, over, runs }) {
   if (!config.demoActivity) return null;
+
+  // Post only after overs 2 and 4.
+  const completedOver = over + 1;
+  if (completedOver % 2 !== 0) return null;
+
   return tx(async (c) => {
-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`demo-activity:${matchId}`]);
+    await c.query(
+      'SELECT pg_advisory_xact_lock(hashtext($1))',
+      [`demo-activity:${matchId}`],
+    );
+
     const { rows: [fan] } = await c.query(
       'SELECT id, name FROM users WHERE email = $1',
-      [FANS[(innings + over) % FANS.length].email],
+      [FANS[(innings + Math.floor(over / 2)) % FANS.length].email],
     );
+
     if (!fan) return null;
-    const suffix = runs === 1 ? 'run' : 'runs';
-    return insertChat(c, matchId, fan, `${runs} ${suffix} from over ${over + 1} — what a swing!`);
+
+    let messages;
+
+    if (runs === 0) {
+      messages = [
+        'No runs conceded! Excellent bowling.',
+        'A quiet over. The pressure is building.',
+      ];
+    } else if (runs <= 3) {
+      messages = [
+        'Just a few runs added to the total.',
+        'The batters are rotating the strike.',
+      ];
+    } else if (runs <= 6) {
+      messages = [
+        'A steady over for the batting side.',
+        'Useful runs on the board.',
+      ];
+    } else if (runs <= 10) {
+      messages = [
+        'A productive over! The batting side is finding momentum.',
+        'Good scoring in that over!',
+      ];
+    } else {
+      messages = [
+        'Big over! The crowd is getting louder.',
+        'The bowlers need a response.',
+        'That over could change the momentum!',
+      ];
+    }
+
+    const index = (innings + completedOver) % messages.length;
+
+    return insertChat(
+      c,
+      matchId,
+      fan,
+      `Over ${completedOver}: ${messages[index]}`,
+    );
   });
 }

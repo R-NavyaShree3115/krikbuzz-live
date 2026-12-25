@@ -1,0 +1,174 @@
+warning: in the working copy of 'server/src/demoActivity.js', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/server/src/demoActivity.js b/server/src/demoActivity.js[m
+[1mindex 29d49c2..bc3b350 100644[m
+[1m--- a/server/src/demoActivity.js[m
+[1m+++ b/server/src/demoActivity.js[m
+[36m@@ -1,123 +1,57 @@[m
+[31m-import { randomBytes } from 'node:crypto';[m
+[31m-import { hashPassword } from './auth.js';[m
+[31m-import { config } from './config.js';[m
+[31m-import { tx } from './db.js';[m
+[31m-import { initialState } from './engine.js';[m
+[31m-import { scorePrediction, BUCKETS } from './predictionLogic.js';[m
+[31m-import { gameInnings, gameOfInnings } from './stats.js';[m
+ [m
+[31m-const FANS = [[m
+[31m-  { email: 'demo-fan-1@example.invalid', name: 'Demo: Maya' },[m
+[31m-  { email: 'demo-fan-2@example.invalid', name: 'Demo: Arjun' },[m
+[31m-  { email: 'demo-fan-3@example.invalid', name: 'Demo: Nia' },[m
+[31m-  { email: 'demo-fan-4@example.invalid', name: 'Demo: Kabir' },[m
+[31m-];[m
+ [m
+[31m-const WELCOME_CHAT = [[m
+[31m-  'Welcome to the match! Who are you backing?',[m
+[31m-  'Big game energy — let’s see how this over goes.',[m
+[31m-  'A close chase makes every run count.',[m
+[31m-  'Good luck to both teams!',[m
+[31m-];[m
+[31m-[m
+[31m-async function ensureFans(c) {[m
+[31m-  const fans = [];[m
+[31m-  for (const fan of FANS) {[m
+[31m-    const { rows: [existing] } = await c.query('SELECT id, name FROM users WHERE email = $1', [fan.email]);[m
+[31m-    if (existing) {[m
+[31m-      fans.push(existing);[m
+[31m-      continue;[m
+[31m-    }[m
+[31m-    const passwordHash = await hashPassword(randomBytes(32).toString('hex'));[m
+[31m-    const { rows: [created] } = await c.query([m
+[31m-      `INSERT INTO users (email, name, password_hash, role)[m
+[31m-       VALUES ($1, $2, $3, 'fan') RETURNING id, name`,[m
+[31m-      [fan.email, fan.name, passwordHash],[m
+[31m-    );[m
+[31m-    fans.push(created);[m
+[31m-  }[m
+[31m-  return fans;[m
+[31m-}[m
+[32m+[m[32mexport async function addDemoOverChat(matchId, { innings, over, runs }) {[m
+[32m+[m[32m  if (!config.demoActivity) return null;[m
+ [m
+[31m-async function seedPredictions(c, matchId, match, fans) {[m
+[31m-  const state = match.sim_state || initialState(match.overs_limit);[m
+[31m-  if (state.finished) return;[m
+[32m+[m[32m  // Reduce automated messages: only post after overs 2 and 4.[m
+[32m+[m[32m  const completedOver = over + 1;[m
+[32m+[m[32m  if (completedOver % 2 !== 0) return null;[m
+ [m
+[31m-  const [firstInnings] = gameInnings(gameOfInnings(state.innings));[m
+[31m-  const finalInnings = state.innings + 1;[m
+[31m-  const { rows } = await c.query([m
+[31m-    `SELECT innings, over_no, COUNT(*) FILTER (WHERE legal)::int AS legal_balls,[m
+[31m-            COALESCE(SUM(total_runs), 0)::int AS runs[m
+[31m-     FROM balls WHERE match_id = $1 AND innings BETWEEN $2 AND $3[m
+[31m-     GROUP BY innings, over_no`,[m
+[31m-    [matchId, firstInnings, finalInnings],[m
+[31m-  );[m
+[31m-  const overData = new Map(rows.map((r) => [`${r.innings}:${r.over_no}`, r]));[m
+[32m+[m[32m  return tx(async (c) => {[m
+[32m+[m[32m    const { rows: [fan] } = await c.query([m
+[32m+[m[32m      'SELECT id, name FROM users WHERE email = $1',[m
+[32m+[m[32m      [FANS[(innings + Math.floor(over / 2)) % FANS.length].email],[m
+[32m+[m[32m    );[m
+ [m
+[31m-  for (let innings = firstInnings; innings <= finalInnings; innings += 1) {[m
+[31m-    for (let over = 0; over < match.overs_limit; over += 1) {[m
+[31m-      const data = overData.get(`${innings}:${over}`);[m
+[31m-      if (innings < state.innings && !data) continue;[m
+[31m-      const completed = data && (innings < state.innings || over < state.over || data.legal_balls >= 6);[m
+[31m-      if (data && innings === state.innings && !completed) continue;[m
+[31m-      if (!data && innings === state.innings && over < state.over) continue;[m
+[32m+[m[32m    if (!fan) return null;[m
+ [m
+[31m-      const actualRuns = completed ? data.runs : null;[m
+[31m-      for (const [index, fan] of fans.entries()) {[m
+[31m-        const bucket = BUCKETS[(index + innings + over) % BUCKETS.length];[m
+[31m-        const points = actualRuns == null ? null : scorePrediction(bucket, actualRuns);[m
+[31m-        await c.query([m
+[31m-          `INSERT INTO predictions (match_id, user_id, innings, over_no, bucket, points, actual_runs, scored_at)[m
+[31m-           VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $6::int IS NULL THEN NULL ELSE now() END)[m
+[31m-           ON CONFLICT (match_id, user_id, innings, over_no) DO NOTHING`,[m
+[31m-          [matchId, fan.id, innings, over, bucket, points, actualRuns],[m
+[31m-        );[m
+[31m-      }[m
+[32m+[m[32m    let messages;[m
+[32m+[m
+[32m+[m[32m    if (runs === 0) {[m
+[32m+[m[32m      messages = [[m
+[32m+[m[32m        'A maiden over! Excellent bowling!',[m
+[32m+[m[32m        'No runs conceded. The pressure is mounting!',[m
+[32m+[m[32m      ];[m
+[32m+[m[32m    } else if (runs <= 3) {[m
+[32m+[m[32m      messages = [[m
+[32m+[m[32m        'A quiet over. The bowling side will be happy!',[m
+[32m+[m[32m        'Just a few runs added to the total.',[m
+[32m+[m[32m      ];[m
+[32m+[m[32m    } else if (runs <= 6) {[m
+[32m+[m[32m      messages = [[m
+[32m+[m[32m        'A steady over for the batting side!',[m
+[32m+[m[32m        'Good rotation of strike.',[m
+[32m+[m[32m      ];[m
+[32m+[m[32m    } else if (runs <= 10) {[m
+[32m+[m[32m      messages = [[m
+[32m+[m[32m        'A productive over with some good scoring!',[m
+[32m+[m[32m        'The batting side is finding its rhythm!',[m
+[32m+[m[32m      ];[m
+[32m+[m[32m    } else {[m
+[32m+[m[32m      messages = [[m
+[32m+[m[32m        'A big over! The crowd is getting louder!',[m
+[32m+[m[32m        'The batting side is putting on the pressure!',[m
+[32m+[m[32m        'That over could change the momentum!',[m
+[32m+[m[32m      ];[m
+     }[m
+[31m-  }[m
+[31m-}[m
+[31m-[m
+[31m-async function insertChat(c, matchId, fan, text) {[m
+[31m-  const { rows: [row] } = await c.query([m
+[31m-    `INSERT INTO chat_messages (match_id, user_id, text) VALUES ($1, $2, $3)[m
+[31m-     RETURNING id, created_at`,[m
+[31m-    [matchId, fan.id, text],[m
+[31m-  );[m
+[31m-  return { id: row.id, user: { id: fan.id, name: fan.name }, text, createdAt: row.created_at };[m
+[31m-}[m
+[31m-[m
+[31m-export async function seedDemoActivity(matchId) {[m
+[31m-  if (!config.demoActivity) return;[m
+[31m-  await tx(async (c) => {[m
+[31m-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`demo-activity:${matchId}`]);[m
+[31m-    const { rows: [match] } = await c.query('SELECT * FROM matches WHERE id = $1', [matchId]);[m
+[31m-    if (!match) throw new Error(`Cannot seed demo activity: match ${matchId} not found`);[m
+ [m
+[31m-    const fans = await ensureFans(c);[m
+[31m-    await seedPredictions(c, matchId, match, fans);[m
+[32m+[m[32m    const index = (innings + completedOver) % messages.length;[m
+ [m
+[31m-    const { rowCount } = await c.query([m
+[31m-      'SELECT 1 FROM chat_messages WHERE match_id = $1 AND user_id = ANY($2::int[]) LIMIT 1',[m
+[31m-      [matchId, fans.map((fan) => fan.id)],[m
+[32m+[m[32m    return insertChat([m
+[32m+[m[32m      c,[m
+[32m+[m[32m      matchId,[m
+[32m+[m[32m      fan,[m
+[32m+[m[32m      `Over ${completedOver}: ${messages[index]}`,[m
+     );[m
+[31m-    if (!rowCount) {[m
+[31m-      for (const [index, text] of WELCOME_CHAT.entries()) {[m
+[31m-        await insertChat(c, matchId, fans[index], text);[m
+[31m-      }[m
+[31m-    }[m
+[31m-  });[m
+[31m-}[m
+[31m-[m
+[31m-export async function addDemoOverChat(matchId, { innings, over, runs }) {[m
+[31m-  if (!config.demoActivity) return null;[m
+[31m-  return tx(async (c) => {[m
+[31m-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`demo-activity:${matchId}`]);[m
+[31m-    const { rows: [fan] } = await c.query([m
+[31m-      'SELECT id, name FROM users WHERE email = $1',[m
+[31m-      [FANS[(innings + over) % FANS.length].email],[m
+[31m-    );[m
+[31m-    if (!fan) return null;[m
+[31m-    const suffix = runs === 1 ? 'run' : 'runs';[m
+[31m-    return insertChat(c, matchId, fan, `${runs} ${suffix} from over ${over + 1} — what a swing!`);[m
+   });[m
+ }[m

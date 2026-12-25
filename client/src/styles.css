@@ -92,11 +92,30 @@ dt { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: 
 .lb { width: 100%; border-collapse: collapse; } .lb th, .lb td { padding: 9px 6px; text-align: left; border-bottom: 1px solid var(--line); } .lb .num { text-align: right; font-variant-numeric: tabular-nums; } .lb tr.me td { background: color-mix(in srgb, var(--accent) 14%, transparent); } .lb th { font-size: .72rem; color: var(--muted); text-transform: uppercase; }
 
 .chat-log { height: min(48dvh, 420px); overflow-y: auto; display: grid; align-content: start; gap: 6px; padding: 4px 2px 10px; }
-.msg { background: var(--panel2); padding: 8px 12px; border-radius: 14px; overflow-wrap: anywhere; } .msg b { color: var(--accent); font-size: .85rem; } .msg.mine { background: color-mix(in srgb, var(--ok) 16%, var(--panel2)); }
+.chat-heading, .ask-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-heading h3, .ask-heading h3 { margin: 0; }
+.live-fans { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .72rem; }
+.live-fans i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 15%, transparent); }
+.cheer-row { display: flex; align-items: center; gap: 6px; margin: 8px 0; color: var(--muted); font-size: .78rem; }
+.cheer { width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 50%; background: var(--panel2); cursor: pointer; font-size: 1.12rem; transition: transform .15s, background .15s; }
+.cheer:hover { transform: translateY(-2px); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
+.cheer.burst { animation: cheer .6s ease-out; }
+@keyframes cheer { 35% { transform: scale(1.35) rotate(-8deg); } }
+.msg { background: var(--panel2); padding: 8px 12px; border-radius: 14px; overflow-wrap: anywhere; } .msg > p { margin: 2px 0 5px; } .msg b { color: var(--accent); font-size: .85rem; } .msg.mine { background: color-mix(in srgb, var(--ok) 16%, var(--panel2)); }
+.msg-head { display: flex; justify-content: space-between; gap: 8px; } .msg-head time { color: var(--muted); font-size: .68rem; }
+.msg-actions { display: flex; gap: 5px; min-height: 24px; }
+.msg-actions button, .answer-actions button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 8px; font: inherit; font-size: .72rem; }
+.msg-actions button:hover, .msg-actions button.active, .answer-actions button:hover { color: var(--text); background: var(--panel); }
+.msg-actions button span { margin-left: 3px; color: var(--accent); }
+.chat-shortcuts { display: flex; gap: 6px; overflow-x: auto; margin-top: 8px; }
+.chat-shortcuts button { white-space: nowrap; border: 1px solid var(--line); background: var(--panel2); color: var(--text); border-radius: 999px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: .78rem; }
 .demo-badge { display: inline-block; margin-left: 6px; padding: 1px 5px; border: 1px solid var(--warn); border-radius: 999px; color: var(--warn); font-size: .62rem; letter-spacing: .04em; vertical-align: 1px; }
 .composer { display: flex; gap: 8px; margin-top: 8px; } .composer input { flex: 1; }
 .convo { display: grid; gap: 10px; max-height: 42dvh; overflow-y: auto; margin: 10px 0; } .q { font-weight: 700; } .a { background: var(--panel2); border-radius: 12px; padding: 10px 12px; margin-top: 4px; }
 .a.refusal, .a.unavailable { border-left: 4px solid var(--warn); } .a.data, .a.llm { border-left: 4px solid var(--ok); } .a.error { border-left: 4px solid var(--err); }
+.answer-actions { display: flex; gap: 5px; margin: -5px 0 2px; }
+.text-btn { border: 0; background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: .78rem; padding: 4px 6px; }
+.text-btn:hover { color: var(--text); }
 .src { display: block; font-size: .7rem; color: var(--muted); margin-top: 4px; text-transform: uppercase; letter-spacing: .06em; }
 .suggest { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; } .pill-btn { font: inherit; font-size: .8rem; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; cursor: pointer; min-height: 36px; }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: .85rem; color: var(--muted); } .check input { width: auto; min-height: 0; }

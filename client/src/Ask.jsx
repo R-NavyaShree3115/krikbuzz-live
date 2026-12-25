@@ -13,6 +13,7 @@ export default function Ask({ matchId }) {
   const [busy, setBusy] = useState(false);
   const [speak, setSpeak] = useState(false);
   const [listening, setListening] = useState(false);
+  const [copied, setCopied] = useState(null);
   const rec = useRef(null);
   const end = useRef(null);
   useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [items.length]);
@@ -43,9 +44,21 @@ export default function Ask({ matchId }) {
     rec.current = r; setListening(true); r.start();
   };
 
+  const copyAnswer = async (item) => {
+    if (!item.a) return;
+    try {
+      await navigator.clipboard.writeText(item.a);
+      setCopied(item.id);
+      window.setTimeout(() => setCopied((id) => id === item.id ? null : id), 1400);
+    } catch { /* Clipboard can be unavailable in private contexts. */ }
+  };
+
   return (
     <section className="card ask">
-      <h3>Ask the match</h3>
+      <div className="ask-heading">
+        <h3>Ask the match</h3>
+        {items.length > 0 && <button type="button" className="text-btn" onClick={() => setItems([])}>Clear</button>}
+      </div>
       <p className="muted small">Answers come only from this match's recorded balls.</p>
       <div className="suggest">{SUGGESTIONS.map((s) => <button key={s} type="button" className="pill-btn" onClick={() => ask(s)} disabled={busy}>{s}</button>)}</div>
       <div className="convo" role="log" aria-live="polite" aria-label="Questions and answers">
@@ -54,6 +67,14 @@ export default function Ask({ matchId }) {
             <p className="q">{i.q}</p>
             <p className={`a ${i.source || ''}`}>{i.pending ? 'Checking the scorecard…' : i.a}
               {i.source && <span className="src">{SOURCE[i.source] || ''}</span>}</p>
+            {!i.pending && i.a && (
+              <div className="answer-actions">
+                <button type="button" onClick={() => copyAnswer(i)}>{copied === i.id ? 'Copied!' : 'Copy'}</button>
+                {i.source === 'data' && (
+                  <button type="button" onClick={() => ask('What happened on the last ball?')} disabled={busy}>What happened next?</button>
+                )}
+              </div>
+            )}
           </div>
         ))}
         <div ref={end} />

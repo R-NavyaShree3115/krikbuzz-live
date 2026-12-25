@@ -3,6 +3,17 @@
 A real-time cricket match centre: live scoreboard, ball-by-ball feed with AI commentary, over-by-over predictions
 with a leaderboard, moderated fan chat, and "Ask the match" Q&A that can only answer from stored data.
 
+## Documentation
+
+The project handbook is maintained in [`Docs/`](Docs/):
+
+- [Product Requirements](Docs/PRD.MD) - goals, users, requirements, acceptance criteria, and success measures.
+- [Architecture](Docs/ARCHITECTURE.MD) - runtime topology, data model, protocols, transactions, and failure behavior.
+- [Development Rules](Docs/RULES.MD) - implementation, API, database, security, testing, and review constraints.
+- [Interface Design](Docs/DESIGN.MD) - layout, components, interaction states, motion, and accessibility.
+- [Tasks](Docs/TASKS.MD) - completed work, verification, delivery phases, and implementation backlog.
+- [Project Memory](Docs/MEMORY.MD) - durable decisions, recent changes, open questions, and handoff context.
+
 **Stack:** Node 22 · Express · `ws` (plain WebSockets at `/ws`) · PostgreSQL · Redis (pub/sub + shared rate limits) · React + Vite.
 
 > The contract requires a plain WebSocket endpoint (`/ws?matchId=&since=`), so the hub uses the `ws` library, not Socket.IO
