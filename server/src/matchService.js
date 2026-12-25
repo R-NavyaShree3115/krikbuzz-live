@@ -155,6 +155,19 @@ export async function gameBalls(matchId, innings) {
   return rows.map(rowToBall);
 }
 
+// ------------------------------------------------------------------ the next over
+// The single over fans may predict: the next one with no delivery yet. Once the last over of an innings
+// is under way, that is the first over of the following innings (if the match has one). Null otherwise.
+export async function openOver(db, m, state) {
+  if (state.finished) return null;
+  const { innings, over } = state;
+  const { rowCount } = await db.query(
+    'SELECT 1 FROM balls WHERE match_id=$1 AND innings=$2 AND over_no=$3 LIMIT 1', [m.id, innings, over]);
+  if (!rowCount) return { innings, over };
+  if (over + 1 < m.overs_limit) return { innings, over: over + 1 };
+  return m.loop || innings < 2 ? { innings: innings + 1, over: 0 } : null;
+}
+
 // ------------------------------------------------------------------ views
 export async function matchView(m) {
   const state = m.sim_state || initialState(m.overs_limit);
@@ -170,15 +183,7 @@ export async function matchView(m) {
   const bat = TEAMS[battingKey(innings)];
   const bwl = TEAMS[bowlingKey(innings)];
 
-  // the over fans may predict next: the first over of the current innings with no delivery yet
-  let predictionOpen = null;
-  if (!state.finished) {
-    let over = state.over;
-    const { rowCount } = await query(
-      'SELECT 1 FROM balls WHERE match_id=$1 AND innings=$2 AND over_no=$3 LIMIT 1', [m.id, innings, over]);
-    if (rowCount) over += 1;
-    if (over < m.overs_limit) predictionOpen = { innings, over };
-  }
+  const predictionOpen = await openOver({ query }, m, state);
 
   return {
     ...matchRowToApi(m),
@@ -222,15 +227,9 @@ export async function createPrediction(matchId, userId, { innings, over, bucket 
     const state = m.sim_state || initialState(m.overs_limit);
     if (state.finished) throw new HttpError(423, 'prediction_locked', 'This match is over');
     if (over >= m.overs_limit) throw new HttpError(400, 'bad_request', `over must be 0-${m.overs_limit - 1}`);
-    // a one-off match has no innings after the second, so never accept a prediction that cannot be scored
-    const lastInnings = m.loop ? state.innings + 1 : 2;
-    if (innings < state.innings || innings > Math.min(state.innings + 1, lastInnings)) {
-      throw new HttpError(423, 'prediction_locked', 'That innings is not open for predictions');
-    }
-    const started = await c.query(
-      'SELECT 1 FROM balls WHERE match_id=$1 AND innings=$2 AND over_no=$3 LIMIT 1', [matchId, innings, over]);
-    if (started.rowCount || (innings === state.innings && over < state.over)) {
-      throw new HttpError(423, 'prediction_locked', 'This over has already started — predictions are locked');
+    const open = await openOver(c, m, state);
+    if (!open || innings !== open.innings || over !== open.over) {
+      throw new HttpError(423, 'prediction_locked', 'Only the next over is open for predictions');
     }
     try {
       const { rows: [p] } = await c.query(

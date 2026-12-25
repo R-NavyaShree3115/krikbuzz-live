@@ -12,6 +12,7 @@ export default function Predict({ matchId, match, overResult, onSignIn }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const open = match.predictionOpen;
+  const overName = open ? `over ${open.over + 1}${open.innings > match.innings ? ' of the next innings' : ''}` : '';
 
   const load = useCallback(() => {
     if (!user) { setMine([]); return; }
@@ -28,10 +29,10 @@ export default function Predict({ matchId, match, overResult, onSignIn }) {
     setBusy(true); setMsg(null);
     try {
       await api(`/api/matches/${matchId}/predictions`, { method: 'POST', body: { innings: open.innings, over: open.over, bucket: choice } });
-      setMsg({ ok: true, text: `Locked in: ${choice} runs in over ${open.over + 1}.` });
+      setMsg({ ok: true, text: `Locked in: ${choice} runs in ${overName}.` });
       load();
     } catch (err) {
-      setMsg({ ok: false, text: err.status === 423 ? 'Too late, that over has started.' : err.message });
+      setMsg({ ok: false, text: err.status === 423 ? 'Too late, that over is no longer open.' : err.message });
       if (err.status === 409) load();
     } finally { setBusy(false); }
   };
@@ -41,22 +42,22 @@ export default function Predict({ matchId, match, overResult, onSignIn }) {
       <section className="card">
         <h3>Predict the next over</h3>
         <p className="muted small">
-          One prediction for the whole over (6 legal balls), not each ball. Predict over {open ? open.over + 1 : 'when it opens'};
+          One prediction for the whole over (6 legal balls), not each ball. Predict {open ? overName : 'when the next over opens'};
           it locks at its first delivery. Exact bucket: 10 pts; adjacent: 3 pts.
         </p>
         {!open ? (
           <Empty icon="⏳" title="No over open for predictions" hint="The innings is about to end or has just ended." />
         ) : !user ? (
           <div className="stack">
-            <p>Sign in to predict over <b>{open.over + 1}</b>.</p>
+            <p>Sign in to predict <b>{overName}</b>.</p>
             <button className="btn" onClick={onSignIn}>Sign in to play</button>
           </div>
         ) : already ? (
-          <p role="status" className="locked">✅ You predicted <b>{already.bucket}</b> runs for over {open.over + 1}. Result after the over.</p>
+          <p role="status" className="locked">✅ You predicted <b>{already.bucket}</b> runs for {overName}. Result after the over.</p>
         ) : (
           <form onSubmit={submit} className="stack">
             <fieldset>
-              <legend>Runs in over {open.over + 1}</legend>
+              <legend>Runs in {overName}</legend>
               <div className="buckets" role="radiogroup" aria-label="Runs bucket">
                 {BUCKETS.map((b) => (
                   <label key={b} className={choice === b ? 'bucket on' : 'bucket'}>

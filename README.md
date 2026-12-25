@@ -3,12 +3,58 @@
 A real-time cricket match centre: live scoreboard, ball-by-ball feed with AI commentary, over-by-over predictions
 with a leaderboard, moderated fan chat, and "Ask the match" Q&A that can only answer from stored data.
 
+**Live demo:** [add your link] · **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
+
+```mermaid
+flowchart LR
+    F["Fans<br/>React PWA"] <-- "REST + WebSocket" --> A["Node.js app<br/>API, hub, simulator"]
+    A --> P[("PostgreSQL")]
+    A <--> R[("Redis")]
+    A -. "optional" .-> L["LLM"]
+```
+
+## Test logins
+
+| Role | Email | Password |
+|---|---|---|
+| Fan | [demo fan email] | [demo fan password] |
+| Admin | [demo admin email] | [demo admin password] |
+
+## Feature status
+
+| Requirement | Status |
+|---|---|
+| M1 Auth and roles | Done, tested locally |
+| M2 Sequenced live feed and scorecard | Done, tested locally |
+| M3 Realtime fan-out and replay | Done, tested locally |
+| M4 Next-over predictions and leaderboard | Done, tested locally |
+| M5 Chat, rate limit and moderation | Done; [tested / not tested] with a real AI key |
+| M6 Commentary and Ask the match | Done; [tested / not tested] with a real AI key |
+| M7 Mobile UI and accessibility basics | Done |
+| G1 Two instances with Redis | Done, tested locally |
+| G2 Innings summary | Done, tested locally |
+| Bonus: voice Ask | Built; [tested / not tested] with a microphone |
+| Bonus: offline scorecard | Built; [tested / not tested] on the live link |
+| Bonus: wicket push | Built; [tested / not tested] with VAPID keys |
+
+## AI usage log
+
+| Where | What AI did | How it was checked |
+|---|---|---|
+| Original build | [which tool, and what it wrote] | [what you checked] |
+| Fixes | Claude reworked Ask grounding, moderation, commentary checks, replay pacing, input limits, offline caching and the next-over rule | Automated tests |
+| Match animation and deploy file | Claude wrote them | [what you checked] |
+| Documentation | Claude wrote the architecture document and edited this README | [what you checked] |
+| Inside the app | LLM for commentary, question classification, summaries and moderation | Server validation and rule fallbacks |
+
+Scoring, sequence numbers and every number in an Ask answer come from server code, not from AI.
+
 ## Documentation
 
 The project handbook is maintained in [`Docs/`](Docs/):
 
 - [Product Requirements](Docs/PRD.MD) - goals, users, requirements, acceptance criteria, and success measures.
-- [Architecture](ARCHITECTURE.MD) - runtime topology, data model, protocols, transactions, and failure behavior.
+- [Architecture](ARCHITECTURE.md) - runtime topology, data model, protocols, transactions, and failure behavior.
 - [Development Rules](Docs/RULES.MD) - implementation, API, database, security, testing, and review constraints.
 - [Interface Design](Docs/DESIGN.MD) - layout, components, interaction states, motion, and accessibility.
 - [Tasks](Docs/TASKS.MD) - completed work, verification, delivery phases, and implementation backlog.
@@ -78,9 +124,10 @@ heals sockets that stayed behind, and sockets with >2 MB buffered are terminated
 
 **Realtime fan-out.** After the ball transaction commits it is published first, before commentary or anything else. The message is serialised once and the same
 string is written to every socket. Local delivery is direct; Redis `PUBLISH krik:m:<match>` carries it to other instances
-(each instance ignores its own echo). Measured locally with 100 clients: p50 4 ms, max 12 ms (`npm run loadtest`).
+(each instance ignores its own echo). In a local test with 50 clients, every ball arrived within 9 ms (`npm run loadtest` measures any deployment).
 
-**Predictions.** Open until the first delivery of that over exists. The check and insert run under the same advisory lock as
+**Predictions.** Only the next over is open (the first one with no delivery yet; during an innings' last over that is over 1 of
+the following innings), and it closes at that over's first delivery. Anything further ahead is rejected with 423. The check and insert run under the same advisory lock as
 ball writes, so a prediction can never slip in after the over starts. One per fan per over (unique index). When an over completes
 (6 legal balls or the innings ends) the same transaction scores it: 10 for the exact bucket, 3 for an adjacent bucket, else 0.
 Predictions for overs that will never be bowled score 0. Then `over_result` and `leaderboard` events are broadcast.
@@ -96,10 +143,10 @@ Predictions for overs that will never be bowled score 0. Then `over_result` and 
    classifier is a second layer and fails open (rules still apply) if the provider is down.
 4. *Innings summary* (G2): 3 highlights built from stats; the LLM may only reword, validated the same way.
 
-**What breaks first at 100,000 fans?** In order: (1) *open sockets per instance*: file descriptors and ~tens of KB of memory each, so run many
-small instances behind a load balancer with sticky-less WS and raised `ulimit`; (2) *fan-out CPU*: 100k writes per ball per 3 s across instances is
-fine, which is why messages are serialised once and compression is off; shard rooms and have Redis carry one message per instance, not per fan;
-(3) *the reconnect storm*: a deploy drops everyone at once and `since` replays hit Postgres, so add jittered backoff (present on the client), cache the last
+**What breaks first at 100,000 fans?** These are estimates, not tested at that size. In order: (1) *open sockets per instance*: file descriptors and ~tens of KB of memory each, so run many
+small instances behind a load balancer with sticky-less WS and raised `ulimit`; (2) *fan-out CPU*: spreading 100k writes per ball across instances should
+keep this manageable, which is why messages are serialised once and compression is off; shard rooms and have Redis carry one message per instance, not per fan;
+(3) *the reconnect storm*: a deploy drops everyone at once and `since` replays hit Postgres, so add random jitter to the client's backoff, cache the last
 N balls in Redis and serve replay from memory; (4) *Postgres writes*: ball inserts are tiny (0.5/s) but chat and predictions scale with fans, so batch chat writes,
 queue predictions through Redis streams, and read the leaderboard from a Redis sorted set; (5) *Redis pub/sub*: single channel per match is fine to ~100k msg/s, shard channels beyond that; (6) *LLM cost/latency*: already isolated (async,
 bounded, breaker); cache `ask` answers per `seq`.
@@ -133,4 +180,3 @@ configures the optional HLS player; `VITE_YOUTUBE_VIDEO_ID` selects an optional 
 
 `render.yaml` is a Render Blueprint (Docker web service + Postgres + Key Value). Use an always-on plan: the simulator lives in the web
 process and the `demo` match must keep running. Exactly one instance simulates at a time (Postgres advisory-lock leader election); the rest just serve.
-# krikbuzz-live

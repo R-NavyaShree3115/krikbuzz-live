@@ -136,11 +136,15 @@ test('predictions: validation, one per over, locking, scoring, leaderboard', asy
   assert.equal((await api.post(path, { innings: 1, over: 0, bucket: '6-10' }, u1.token)).status, 201);
   assert.equal((await api.post(path, { innings: 1, over: 0, bucket: '11+' }, u1.token)).status, 409); // one per fan per over
   assert.equal((await api.post(path, { innings: 1, over: 0, bucket: '0-5' }, u2.token)).status, 201);
-  assert.equal((await api.post(path, { innings: 1, over: 1, bucket: '11+' }, u1.token)).status, 201);
+  // only the next over is open: nothing further ahead
+  assert.equal((await api.post(path, { innings: 1, over: 1, bucket: '11+' }, u1.token)).status, 423);
+  assert.equal((await api.post(path, { innings: 2, over: 0, bucket: '11+' }, u1.token)).status, 423);
 
-  // bowl the first legal ball -> over 0 locks
+  // bowl the first legal ball -> over 0 locks and over 1 opens
   await api.post('/api/matches/pred-1/simulate', { balls: 1 }, adminToken);
   assert.equal((await api.post(path, { innings: 1, over: 0, bucket: '0-5' }, (await api.signup('late')).token)).status, 423);
+  assert.deepEqual((await api.get('/api/matches/pred-1')).body.match.predictionOpen, { innings: 1, over: 1 });
+  assert.equal((await api.post(path, { innings: 1, over: 1, bucket: '11+' }, u1.token)).status, 201);
 
   // finish over 0 and verify scoring
   let overRuns = null;

@@ -3,7 +3,7 @@ import { appendBall, gameBalls, getSummary, requireMatch, saveSummary, leaderboa
 import { scheduleCommentary } from './commentary.js';
 import { makeSummary } from './summary.js';
 import { notifyWicket } from './push.js';
-import { addDemoOverChat, seedDemoActivity } from './demoActivity.js';
+import { addDemoOverChat, addDemoPredictions, seedDemoActivity } from './demoActivity.js';
 
 export function createLive({ bus }) {
   async function afterCommit(res) {
@@ -17,6 +17,7 @@ export function createLive({ bus }) {
 
     if (events.overResult) {
       bus.publish(matchId, { type: 'over_result', matchId, ...events.overResult });
+      addDemoPredictions(matchId).catch((e) => console.error('[demo predictions]', e.message));
       addDemoOverChat(matchId, { innings: ball.innings, over: events.overResult.over, runs: events.overResult.runs })
         .then((message) => {
           if (message) bus.publish(matchId, { type: 'chat', matchId, message });

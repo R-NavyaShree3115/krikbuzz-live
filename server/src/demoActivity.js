@@ -5,6 +5,7 @@ import { tx } from './db.js';
 import { initialState } from './engine.js';
 import { scorePrediction, BUCKETS } from './predictionLogic.js';
 import { gameInnings, gameOfInnings } from './stats.js';
+import { openOver } from './matchService.js';
 
 const FANS = [
   { email: 'demo-fan-1@example.invalid', name: 'Demo: Maya' },
@@ -53,14 +54,16 @@ async function seedPredictions(c, matchId, match, fans) {
     [matchId, firstInnings, finalInnings],
   );
   const overData = new Map(rows.map((r) => [`${r.innings}:${r.over_no}`, r]));
+  // like real fans, demo fans only ever predict the next over; completed overs are back-filled with scores
+  const open = await openOver(c, match, state);
 
   for (let innings = firstInnings; innings <= finalInnings; innings += 1) {
     for (let over = 0; over < match.overs_limit; over += 1) {
       const data = overData.get(`${innings}:${over}`);
       if (innings < state.innings && !data) continue;
-      const completed = data && (innings < state.innings || over < state.over || data.legal_balls >= 6);
-      if (data && innings === state.innings && !completed) continue;
-      if (!data && innings === state.innings && over < state.over) continue;
+      const isOpen = open?.innings === innings && open.over === over;
+      const completed = Boolean(data) && (innings < state.innings || over < state.over);
+      if (!isOpen && !completed) continue;
 
       const actualRuns = completed ? data.runs : null;
       for (const [index, fan] of fans.entries()) {
@@ -84,6 +87,25 @@ async function insertChat(c, matchId, fan, text) {
     [matchId, fan.id, text],
   );
   return { id: row.id, user: { id: fan.id, name: fan.name }, text, createdAt: row.created_at };
+}
+
+// Called once an over completes, so demo fans keep playing on the over that opens next.
+export async function addDemoPredictions(matchId) {
+  if (!config.demoActivity) return;
+  await tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['balls:' + matchId]);
+    const { rows: [match] } = await c.query('SELECT * FROM matches WHERE id = $1', [matchId]);
+    const open = match?.sim_state && await openOver(c, match, match.sim_state);
+    if (!open) return;
+    const fans = await ensureFans(c);
+    for (const [index, fan] of fans.entries()) {
+      await c.query(
+        `INSERT INTO predictions (match_id, user_id, innings, over_no, bucket) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (match_id, user_id, innings, over_no) DO NOTHING`,
+        [matchId, fan.id, open.innings, open.over, BUCKETS[(index + open.innings + open.over) % BUCKETS.length]],
+      );
+    }
+  });
 }
 
 export async function seedDemoActivity(matchId) {

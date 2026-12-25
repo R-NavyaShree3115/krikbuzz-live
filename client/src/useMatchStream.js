@@ -23,7 +23,9 @@ function applyBall(match, ball) {
     next.firstInnings = ball.innings % 2 === 0 ? match.score : null;
     next.bowlingTeam = match.battingTeam;
   }
-  next.predictionOpen = ball.over + 1 < match.oversLimit ? { innings: ball.innings, over: ball.over + 1 } : null;
+  // same rule as the server: the next over, rolling into the following innings after the last one
+  if (ball.over + 1 < match.oversLimit) next.predictionOpen = { innings: ball.innings, over: ball.over + 1 };
+  else next.predictionOpen = match.loop || ball.innings < 2 ? { innings: ball.innings + 1, over: 0 } : null;
   return next;
 }
 

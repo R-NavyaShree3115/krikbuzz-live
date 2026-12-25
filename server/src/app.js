@@ -17,8 +17,6 @@ import { BUCKETS } from './predictionLogic.js';
 import { pushEnabled, saveSubscription } from './push.js';
 import { TEAMS } from './engine.js';
 
-const PORT = Number(process.env.PORT || 8080);
-console.log(`Starting server on port ${PORT}`);
 const parse = (schema, data) => {
   const r = schema.safeParse(data);
   if (!r.success) {
@@ -234,5 +232,4 @@ export function createApp({ bus, hub, limiter, live }) {
 
   return app;
 }
-console.log(`link: http://localhost:${PORT}`);
 export { TEAMS };
