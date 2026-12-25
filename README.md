@@ -1,209 +1,458 @@
-# 🏏 Krikbuzz Live
- 
-**A real-time cricket match centre with AI.** Every ball is saved, sequenced and pushed to all connected fans. A fan who drops off the network catches up without missing one.
- 
-![Node](https://img.shields.io/badge/Node-22-339933?logo=nodedotjs&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)
-![WebSocket](https://img.shields.io/badge/WebSocket-ws-010101)
-![Tests](https://img.shields.io/badge/tests-30%20passing-brightgreen)
- 
-**[▶ Live demo](https://krikbuzz-live-production-6efc83d6.up.railway.app/)** · [Health check](https://krikbuzz-live-production-6efc83d6.up.railway.app/api/health) · [Architecture](ARCHITECTURE.md)
- 
----
- 
-## Screenshots
- 
-| Live score | Ball-by-ball feed | Predictions |
-|:---:|:---:|:---:|
-| <img src="Docs/screenshots/live.png" alt="Live score" width="260"> | <img src="Docs/screenshots/feed.png" alt="Ball-by-ball feed" width="260"> | <img src="Docs/screenshots/predict.png" alt="Predictions" width="260"> |
- 
-| Leaderboard | Fan chat | Ask the match |
-|:---:|:---:|:---:|
-| <img src="Docs/screenshots/leaderboard.png" alt="Leaderboard" width="260"> | <img src="Docs/screenshots/chat.png" alt="Fan chat" width="260"> | <img src="Docs/screenshots/ask.png" alt="Ask the match" width="260"> |
- 
-<sub>Captured from a local run with demo fans on and no AI key (template commentary).</sub>
- 
-## Try it in 60 seconds
- 
-1. Open the [live demo](https://krikbuzz-live-production-6efc83d6.up.railway.app/). The `demo` match is already running.
-2. Sign up, then predict the runs in the next over (`0-5`, `6-10` or `11+`).
-3. Send a chat message. Six quick messages will trigger the rate limit.
-4. Ask *"Who is the top scorer?"*, then ask about a player who isn't in the match. The second question is refused, not guessed.
-5. Turn your network off for 20 seconds, then on again. The missed balls replay in order.
- 
-## Features
- 
-| | |
-|---|---|
-| 📡 **Live scoreboard and feed** | Ball-by-ball over a plain WebSocket, with commentary and an animated match view |
-| 🔁 **No missed balls** | Gap-free sequence numbers, `since=` replay and automatic gap healing |
-| 🎯 **Predictions and leaderboard** | Next over only; locks at the first delivery; 10 / 3 / 0 points |
-| 💬 **Moderated fan chat** | 5 messages per 10 s, English and Hindi abuse rules, optional LLM second pass |
-| 🤖 **Ask the match** | Server code writes every answer from stored balls, so the AI cannot invent a stat |
-| 📝 **Innings summaries** | Three highlights built from match statistics |
-| 📱 **Mobile-first PWA** | Offline shell and last scorecard, voice questions, wicket push alerts |
- 
-## Architecture
- 
-```mermaid
-flowchart LR
-    F["Fans<br/>React PWA"] <-- "REST + WebSocket" --> A["Node.js app<br/>API · hub · simulator"]
-    A --> P[("PostgreSQL<br/>source of truth")]
-    A <--> R[("Redis<br/>pub/sub · rate limits")]
-    A -. "optional" .-> L["LLM<br/>OpenAI-compatible"]
-```
- 
-**Stack:** React 19 + Vite · Node 22 + Express 5 · `ws` · PostgreSQL 16 · Redis 7 · Docker
- 
-Full diagrams, data model and trade-offs are in [ARCHITECTURE.md](ARCHITECTURE.md).
- 
-## The hard parts
- 
-**Ordering.** Each ball is written in a transaction holding a per-match advisory lock, so `seq` stays gap-free even with several writers.
- 
-**Reconnect.** A client connects with `/ws?matchId=demo&since=<seq>`. Live events queue while stored balls stream from PostgreSQL, duplicates are dropped by `seq`, and the socket then goes live. A gap sends it back to catch-up.
- 
-**Speed.** A ball is broadcast as soon as it is committed. AI commentary runs afterwards, with a 3 s timeout and a circuit breaker.
- 
-**Fair predictions.** Predictions take the same lock as ball writes, so none can slip in after an over starts.
- 
-**Grounded AI.**
-- *Commentary* may only use numbers found in that ball's record, otherwise a template is used.
-- *Ask* uses the LLM only to map unusual phrasing onto fixed intents. Its text is never shown.
-- *Moderation* runs rules first. If the provider is down, the rules still apply.
- 
-**Trade-off:** plain `ws` instead of Socket.IO, because the contract needs a standard WebSocket. Reconnect and replay are therefore our own code.
- 
-## Performance
- 
-| Test | Result |
-|---|---|
-| 500 WebSocket clients, 6 live balls | 3,000 deliveries, **p50 9 ms · p95 16 ms · max 18 ms** |
-| Missed balls / gaps / duplicates | **0 / 0 / 0** |
- 
-Measured on one instance over localhost. This is not an internet latency or production capacity figure. Run it against any deployment:
- 
-```bash
-cd server && npm run loadtest -- https://krikbuzz-live-production-6efc83d6.up.railway.app 100 6
-```
- 
-## API
- 
-| Endpoint | Notes |
-|---|---|
-| `GET /api/health` | `{"status":"ok"}` |
-| `POST /api/auth/signup` · `POST /api/auth/login` | `{email,password,name}` / `{email,password}` → `{token,user}` |
-| `GET /api/matches` · `GET /api/matches/:id` | List · scoreboard, scorecard, summaries |
-| `GET /api/matches/:id/balls?since=<seq>` | Balls with `seq > since`; `?tail=N` for the latest |
-| `WS /ws?matchId=<id>&since=<seq>` | `ball`, `commentary`, `chat`, `over_result`, `leaderboard`, `innings_summary`, `match_result` |
-| `POST /api/matches/:id/predictions` | `{innings,over,bucket}`, `over` is 0-based. 201 / 400 / 409 / 423 |
-| `GET /api/matches/:id/leaderboard` | Ranked fans |
-| `GET` · `POST /api/matches/:id/chat` | 201 / 422 blocked / 429 rate limited |
-| `POST /api/matches/:id/ask` | `{question}` → `{answer, source}`; `source` is `data` or `refusal` |
-| `GET /api/matches/:id/innings/:n/summary` | Innings highlights |
-| `POST /api/matches` · `POST /api/matches/:id/simulate` | Admin only (401 / 403) |
- 
-Protected routes use `Authorization: Bearer <token>`. Sign-up only creates `fan` accounts, and the role is read from the database on every request.
- 
-## Run locally
- 
-**With Docker** (Nginx → 2 app instances → PostgreSQL + Redis):
- 
-```bash
-git clone https://github.com/R-NavyaShree3115/krikbuzz-live.git
-cd krikbuzz-live
-docker compose up --build      # http://localhost:8080
-```
- 
-**Without Docker** (Node 22, PostgreSQL and Redis running):
- 
-```bash
-createdb krikbuzz
-cp .env.example .env           # set DATABASE_URL, JWT_SECRET, ADMIN_*
- 
-cd client && npm ci && npm run build
-cd ../server && npm ci
-CLIENT_DIR=../client/dist node --env-file=../.env src/index.js   # http://localhost:3000
-```
- 
-For hot reload, run the server as above and `npm run dev` in `client/` (http://localhost:5173).
- 
-## Configuration
- 
-See [`.env.example`](.env.example). Never commit `.env`.
- 
-| Variable | Purpose |
-|---|---|
-| `DATABASE_URL` | PostgreSQL connection |
-| `JWT_SECRET` | Required in production |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Seeds the admin account |
-| `REDIS_URL` | Multi-instance fan-out and shared rate limits |
-| `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | AI provider (Groq by default) |
-| `BALL_INTERVAL_MIN_MS` / `MAX_MS` | Ball pacing, default 2000–2800 |
-| `DEMO_ACTIVITY` | Adds synthetic fans, labelled `Demo:` |
-| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Wicket push alerts |
- 
-## Test logins
- 
-| Role | Access |
-|---|---|
-| Fan | Sign up on the live demo with any email and a password of 8+ characters |
-| Admin | Set through `ADMIN_EMAIL` / `ADMIN_PASSWORD`; not published, to protect the live demo |
- 
-## Tests
- 
-```bash
-createdb krikbuzz_test
-cd server
-npm run test:unit                                  # engine, scoring, moderation, grounding
-REDIS_URL=redis://localhost:6379 npm test          # adds API, WebSocket replay and 2-instance fan-out
-```
- 
-All 30 tests passed with PostgreSQL 16 and Redis. Set `TEST_DATABASE_URL` if your database differs from `postgres://postgres@localhost:5432/krikbuzz_test`.
- 
-## Feature status
- 
-| Requirement | Status |
-|---|---|
-| M1 Auth and roles | ✅ Done |
-| M2 Sequenced live feed and scorecard | ✅ Done |
-| M3 Realtime fan-out and replay | ✅ Done |
-| M4 Predictions and leaderboard | ✅ Done |
-| M5 Chat, rate limit and moderation | ✅ Done (LLM layer needs an API key) |
-| M6 Commentary and Ask the match | ✅ Done (AI commentary needs an API key; templates otherwise) |
-| M7 Mobile UI and accessibility basics | ✅ Done |
-| G1 Two instances with Redis | ✅ Done (Docker Compose setup) |
-| G2 Innings summary | ✅ Done |
-| Bonus: voice Ask, offline scorecard, wicket push | 🧪 Built; depends on browser support; push needs VAPID keys |
- 
-## Scaling to 100,000 fans
- 
-Estimates, not tested at that size:
- 
-1. **Sockets per instance:** more instances behind a load balancer.
-2. **Reconnect storms:** backoff jitter and recent balls cached in Redis.
-3. **Chat and prediction writes:** batching and a Redis sorted-set leaderboard.
-4. **AI cost:** cache Ask answers until the next ball.
- 
-## Project structure
- 
-```
-client/    React PWA (scoreboard, feed, predict, chat, ask)
-server/    API, WebSocket hub, simulator, AI, tests, load test
-Docs/      PRD, design, rules, tasks, project notes
-```
- 
-## AI usage log
- 
-| Where | What AI did | How it was checked |
-|---|---|---|
-| Original build | AI coding assistance during implementation | Code review, local runs, API testing |
-| Fixes | Claude reworked Ask grounding, moderation, commentary checks, replay pacing, input limits, offline caching and the next-over rule | Automated and manual tests |
-| Match animation and deployment | Claude assisted | Docker build, container health, local testing |
-| Documentation | Claude wrote and revised the architecture document and README, and ran the tests and load test reported here | Compared against the code |
-| Inside the app | Optional LLM for commentary, question classification, summaries and moderation | Server validation, stored-data grounding, fallbacks |
- 
-Scoring, sequence numbers and every number in an Ask answer come from server code, not from AI.
- 
+\# Krikbuzz Live\
+\
+A real-time cricket match centre: live scoreboard, ball-by-ball feed with AI commentary, over-by-over predictions with a leaderboard, moderated fan chat, and "Ask the match" Q&A that can only answer from stored data.\
+\
+\*\*Live Demo:\*\* https\://krikbuzz-live-production-6efc83d6.up.railway.app/\
+\
+\*\*Health Check:\*\* https\://krikbuzz-live-production-6efc83d6.up.railway.app/api/health\
+\
+\*\*Architecture:\*\* [ARCHITECTURE.md]\(ARCHITECTURE.md)\
+\
+\---\
+\
+\## Screenshots\
+\
+\### Live Match\
+![Live Match]\(pics/live.png)\
+\
+\### Ball-by-Ball Feed\
+![Ball-by-Ball Feed]\(pics/feed.png)\
+\
+\### Predictions\
+![Predictions]\(pics/predict.png)\
+\
+\### Leaderboard\
+![Leaderboard]\(pics/leaderboard.png)\
+\
+\### Fan Chat\
+![Fan Chat]\(pics/chat.png)\
+\
+\### Ask the Match\
+![Ask the Match]\(pics/ask.png)\
+\
+\---\
+\
+\## Technology Stack\
+\
+\| Technology | Purpose |\
+\|---|---|\
+\| Node.js 22 | Backend runtime |\
+\| Express | REST API |\
+\| React 19 | Frontend |\
+\| Vite | Frontend build tool and development server |\
+\| PostgreSQL 16 | Persistent database |\
+\| Redis 7 | Pub/Sub and shared rate limiting |\
+\| WebSocket (\`ws\`) | Real-time communication |\
+\| Docker | Containerization |\
+\| Docker Compose | Multi-container orchestration |\
+\| Nginx | Reverse proxy and load balancing |\
+\| Railway | Deployment |\
+\
+The application uses plain WebSockets through the \`ws\` library, not Socket.IO. The required WebSocket endpoint is \`/ws?matchId=&since=\`.\
+\
+\## Features\
+\
+\- Live cricket scoreboard with continuously updating scores.\
+\- Ball-by-ball feed with sequential delivery IDs.\
+\- Real-time updates using WebSockets.\
+\- Reconnection and replay of missed deliveries.\
+\- Next-over predictions with three scoring buckets: \`0-5\`, \`6-10\`, and \`11+\`.\
+\- Leaderboard with prediction points.\
+\- Fan chat with rate limiting and moderation.\
+\- AI-assisted ball commentary.\
+\- Ask the match using stored match data.\
+\- Innings summaries with key highlights.\
+\- Mobile-friendly React interface.\
+\- Offline PWA shell and cached scorecard.\
+\- Optional voice-based match questions.\
+\- Optional wicket push notifications.\
+\- Two Node.js application instances communicating through Redis.\
+\- PostgreSQL persistence for match data.\
+\
+\## Architecture\
+\
+\`\`\`mermaid\
+flowchart LR\
+&#x20;   F["Fans / React PWA"] <-->|"REST + WebSocket"| N["Nginx"]\
+&#x20;   N --> A1["Node.js App 1"]\
+&#x20;   N --> A2["Node.js App 2"]\
+&#x20;   A1 <--> P[("PostgreSQL")]\
+&#x20;   A2 <--> P\
+&#x20;   A1 <--> R[("Redis")]\
+&#x20;   A2 <--> R\
+&#x20;   A1 -.-> L["Optional LLM"]\
+&#x20;   A2 -.-> L\
+\`\`\`\
+\
+\### Docker containers\
+\
+Docker Compose runs the following services:\
+\
+\| Container | Purpose |\
+\|---|---|\
+\| \`nginx\` | Reverse proxy and load balancing |\
+\| \`app1\` | First Node.js application instance |\
+\| \`app2\` | Second Node.js application instance |\
+\| \`db\` | PostgreSQL database |\
+\| \`redis\` | Redis Pub/Sub and shared rate limiting |\
+\
+\## Live Demo\
+\
+Open the deployed application:\
+\
+https\://krikbuzz-live-production-6efc83d6.up.railway.app/\
+\
+Health endpoint:\
+\
+https\://krikbuzz-live-production-6efc83d6.up.railway.app/api/health\
+\
+The \`demo\` match is designed to generate deliveries continuously. The simulator uses a randomized delivery interval, with a default range of 2,000–2,800 milliseconds.\
+\
+\## Test Logins\
+\
+\| Role | Email | Password |\
+\|---|---|---|\
+\| Fan | Register through the Sign Up page | Set during registration |\
+\| Admin | \`admin\@krikbuzz.live\` | \`admin12345\` (default local Docker credentials) |\
+\
+Admin credentials should be configured through environment variables for deployment.\
+\
+\## Run Locally\
+\
+\### Requirements\
+\
+\- Node.js 22\
+\- Docker Desktop\
+\- PostgreSQL 16\
+\- Redis 7\
+\- Git\
+\
+\### Option 1: Run with Docker Compose\
+\
+Clone the repository:\
+\
+\`\`\`bash\
+git clone https\://github.com/R-NavyaShree3115/krikbuzz-live.git\
+cd krikbuzz-live\
+\`\`\`\
+\
+Start the application:\
+\
+\`\`\`bash\
+docker compose up --build\
+\`\`\`\
+\
+Open:\
+\
+\`\`\`text\
+http\://localhost:8080\
+\`\`\`\
+\
+Docker Compose starts Nginx, two Node.js application instances, PostgreSQL, and Redis.\
+\
+Stop the containers:\
+\
+\`\`\`bash\
+docker compose down\
+\`\`\`\
+\
+Stop containers and remove database volume:\
+\
+\`\`\`bash\
+docker compose down -v\
+\`\`\`\
+\
+\*\*Warning:\*\* \`docker compose down -v\` deletes the persisted local database volume.\
+\
+\### Option 2: Run Without Docker\
+\
+Start PostgreSQL and Redis first.\
+\
+Create the database:\
+\
+\`\`\`bash\
+createdb krikbuzz\
+\`\`\`\
+\
+Create the environment file:\
+\
+\`\`\`bash\
+cp .env.example .env\
+\`\`\`\
+\
+Install frontend dependencies and build:\
+\
+\`\`\`bash\
+cd client\
+npm ci\
+npm run build\
+cd ..\
+\`\`\`\
+\
+Install backend dependencies:\
+\
+\`\`\`bash\
+cd server\
+npm ci\
+\`\`\`\
+\
+Start the backend:\
+\
+\`\`\`bash\
+CLIENT_DIR=../client/dist ADMIN_EMAIL=admin\@krikbuzz.live ADMIN_PASSWORD=admin12345 DATABASE_URL=postgres\://postgres\@localhost:5432/krikbuzz REDIS_URL=redis\://localhost:6379 npm start\
+\`\`\`\
+\
+For frontend development, run:\
+\
+\`\`\`bash\
+cd client\
+npm run dev\
+\`\`\`\
+\
+For backend development, run:\
+\
+\`\`\`bash\
+cd server\
+npm run dev\
+\`\`\`\
+\
+Vite proxies \`/api\` and \`/ws\` requests to the backend during development.\
+\
+\## API Endpoints\
+\
+\| Method | Endpoint | Description |\
+\|---|---|---|\
+\| GET | \`/api/health\` | Health check |\
+\| POST | \`/api/auth/signup\` | Register a fan |\
+\| POST | \`/api/auth/login\` | Authenticate a user |\
+\| GET | \`/api/matches\` | List matches |\
+\| GET | \`/api/matches/:id\` | Get match details |\
+\| GET | \`/api/matches/:id/balls?since=\<seq>\` | Retrieve deliveries after a sequence number |\
+\| WebSocket | \`/ws?matchId=\<id>&since=\<seq>\` | Receive real-time match events |\
+\| POST | \`/api/matches/:id/predictions\` | Submit a prediction |\
+\| GET | \`/api/matches/:id/leaderboard\` | Retrieve leaderboard |\
+\| GET | \`/api/matches/:id/chat\` | Retrieve chat messages |\
+\| POST | \`/api/matches/:id/chat\` | Send a chat message |\
+\| POST | \`/api/matches/:id/ask\` | Ask a question about the match |\
+\| GET | \`/api/matches/:id/innings/:n/summary\` | Retrieve innings summary |\
+\| POST | \`/api/matches/:id/simulate\` | Control match simulator (admin only) |\
+\| POST | \`/api/matches\` | Create a match (admin only) |\
+\
+\### Authentication\
+\
+Protected endpoints use JWT authentication:\
+\
+\`\`\`http\
+Authorization: Bearer \<token>\
+\`\`\`\
+\
+\### WebSocket Events\
+\
+The WebSocket endpoint is:\
+\
+\`\`\`text\
+/ws?matchId=\<id>&since=\<seq>\
+\`\`\`\
+\
+Supported events include:\
+\
+\- \`ball\`\
+\- \`commentary\`\
+\- \`chat\`\
+\- \`over_result\`\
+\- \`leaderboard\`\
+\- \`innings_summary\`\
+\- \`match_result\`\
+\
+Each ball event contains an increasing sequence number.\
+\
+\## Important Implementation Details\
+\
+\### 1. Real-Time Ball Delivery\
+\
+Each delivery is persisted in PostgreSQL and assigned a sequence number.\
+\
+The backend publishes committed deliveries to connected WebSocket clients. Redis Pub/Sub distributes events between application instances.\
+\
+\### 2. Reconnection and Replay\
+\
+Clients reconnect using their last received sequence number:\
+\
+\`\`\`text\
+/ws?matchId=demo&since=120\
+\`\`\`\
+\
+The server retrieves deliveries with sequence numbers greater than the supplied value and sends them in order.\
+\
+Live events are queued during replay to avoid missing deliveries while the client catches up.\
+\
+\### 3. Predictions\
+\
+Fans predict the total runs in the next over using one of three buckets:\
+\
+\- \`0-5\`\
+\- \`6-10\`\
+\- \`11+\`\
+\
+Scoring:\
+\
+\| Prediction result | Points |\
+\|---|---:|\
+\| Exact bucket | 10 |\
+\| Adjacent bucket | 3 |\
+\| Incorrect bucket | 0 |\
+\
+Predictions are locked when the first delivery of the predicted over begins.\
+\
+\### 4. Chat and Moderation\
+\
+The chat system includes:\
+\
+\- Message persistence.\
+\- Per-user rate limiting.\
+\- Text normalization.\
+\- English and Hindi abuse checks.\
+\- Moderation responses for blocked messages.\
+\
+The configured rate limit is five messages per user per ten seconds.\
+\
+\### 5. AI Commentary and Ask the Match\
+\
+AI commentary is generated using match delivery data.\
+\
+Ask the match uses stored deliveries as its source of truth. The LLM can assist with classifying question intent, but answers and statistics are generated from server-side match data.\
+\
+Unsupported questions are refused instead of generating unverified statistics.\
+\
+\### 6. Redis Pub/Sub\
+\
+Redis distributes match events between the two Node.js application instances.\
+\
+This allows WebSocket clients connected to different instances to receive the same match updates.\
+\
+\### 7. Database Persistence\
+\
+PostgreSQL stores match deliveries and application data. Sequence numbers are assigned within transactions using a per-match advisory lock to prevent concurrent writers from generating conflicting sequence numbers.\
+\
+\## Testing\
+\
+Run unit tests:\
+\
+\`\`\`bash\
+cd server\
+npm run test:unit\
+\`\`\`\
+\
+Create the test database once:\
+\
+\`\`\`bash\
+createdb krikbuzz_test\
+\`\`\`\
+\
+Run the full test suite:\
+\
+\`\`\`bash\
+npm test\
+\`\`\`\
+\
+Run the load test:\
+\
+\`\`\`bash\
+npm run loadtest -- http\://localhost:3000 100 6\
+\`\`\`\
+\
+The test suite covers the application components described in the project, including authentication, sequence handling, WebSocket replay, predictions, chat moderation, Ask grounding, summaries, and Redis fan-out.\
+\
+\## Environment Variables\
+\
+Configure the following variables in \`.env\`:\
+\
+\| Variable | Purpose |\
+\|---|---|\
+\| \`DATABASE_URL\` | PostgreSQL connection string |\
+\| \`JWT_SECRET\` | JWT signing secret |\
+\| \`ADMIN_EMAIL\` | Admin account email |\
+\| \`ADMIN_PASSWORD\` | Admin account password |\
+\| \`REDIS_URL\` | Redis connection string |\
+\| \`LLM_API_KEY\` | Optional LLM provider API key |\
+\| \`LLM_BASE_URL\` | Optional LLM API base URL |\
+\| \`LLM_MODEL\` | LLM model name |\
+\| \`BALL_INTERVAL_MIN_MS\` | Minimum simulator delivery interval |\
+\| \`BALL_INTERVAL_MAX_MS\` | Maximum simulator delivery interval |\
+\| \`DEMO_ACTIVITY\` | Enable or disable synthetic demo activity |\
+\| \`VAPID_PUBLIC_KEY\` | Push notification public key |\
+\| \`VAPID_PRIVATE_KEY\` | Push notification private key |\
+\| \`VITE_VIDEO_STREAM_URL\` | Optional HLS video stream |\
+\| \`VITE_YOUTUBE_VIDEO_ID\` | Optional YouTube video embed |\
+\
+The default simulator interval is 2,000–2,800 milliseconds. Keep the maximum below 3,000 milliseconds to maintain the required delivery frequency.\
+\
+\## Bonus Features\
+\
+\- \*\*Offline PWA:\*\* Service worker caches the application shell and last scorecard.\
+\- \*\*Voice Ask:\*\* Uses the browser Web Speech API for voice questions.\
+\- \*\*Wicket Notifications:\*\* Supports browser push notifications when VAPID keys are configured.\
+\- \*\*Optional Video:\*\* Supports an authorized HLS stream or YouTube embed.\
+\
+\## Project Structure\
+\
+\`\`\`text\
+krikbuzz-live/\
+│\
+├── client/\
+│   ├── public/\
+│   └── src/\
+│\
+├── server/\
+│   └── src/\
+│\
+├── pics/\
+│   ├── live.png\
+│   ├── feed.png\
+│   ├── predict.png\
+│   ├── leaderboard.png\
+│   ├── chat.png\
+│   └── ask.png\
+│\
+├── Docs/\
+│   ├── PRD.MD\
+│   ├── RULES.MD\
+│   ├── DESIGN.MD\
+│   ├── TASKS.MD\
+│   └── MEMORY.MD\
+│\
+├── docker-compose.yml\
+├── render.yaml\
+├── .env.example\
+├── .gitignore\
+├── README.md\
+└── ARCHITECTURE.md\
+\`\`\`\
+\
+\## Deployment\
+\
+The application is deployed on Railway:\
+\
+https\://krikbuzz-live-production-6efc83d6.up.railway.app/\
+\
+Health check:\
+\
+https\://krikbuzz-live-production-6efc83d6.up.railway.app/api/health\
+\
+For deployment, configure the PostgreSQL and Redis connection strings using the hosting provider's environment variables. Set a secure \`JWT_SECRET\` and configure the optional LLM and push notification credentials as needed.\
+\
+The simulator requires an always-on application process to keep the demo match running.\
+\
+\## AI Usage\
+\
+AI tools were used to assist with implementation, debugging, documentation, and selected AI-powered features.\
+\
+The application uses server-side validation and stored match data for scoring, sequence numbers, predictions, and match statistics.\
+\
+\## Author\
+\
+\*\*R. Navyashree\*\*  \
+Information Science and Engineering  \
+Bangalore Institute of Technology\
+\
+GitHub: https\://github.com/R-NavyaShree3115
