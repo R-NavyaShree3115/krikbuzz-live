@@ -1,287 +1,404 @@
-# Architecture
+# Krikbuzz Live: Architecture
 
-## 1. System Overview
+A real-time cricket match centre. One simulator bowls balls, PostgreSQL records them, and a WebSocket hub pushes each one to every connected fan.
 
-Krikbuzz Live is an Nginx-fronted Node.js/Express application with a React/Vite client. PostgreSQL stores durable state and Redis distributes real-time events and shared rate limits.
+**Three promises the design keeps**
 
-```text
-Browser
-  | HTTP / REST
-  | WebSocket /ws
-  v
-Nginx
-  +--> App Instance 1
-  +--> App Instance 2
-         |       |
-         |       +--> Redis (pub/sub, limits)
-         +----------> PostgreSQL
+1. Every ball has a gap-free sequence number per match, so a fan can always ask for what they missed.
+2. A ball is sent as soon as it is saved. AI work never delays it.
+3. The AI never supplies a number to "Ask the match". Server code writes every answer from stored data.
+
+## Contents
+
+1. [System overview](#1-system-overview)
+2. [Components](#2-components)
+3. [Life of a ball](#3-life-of-a-ball)
+4. [Reconnect and replay](#4-reconnect-and-replay)
+5. [Predictions](#5-predictions)
+6. [AI and grounding](#6-ai-and-grounding)
+7. [Chat](#7-chat)
+8. [Data model](#8-data-model)
+9. [Interfaces](#9-interfaces)
+10. [Security](#10-security)
+11. [Failure behaviour](#11-failure-behaviour)
+12. [Deployment](#12-deployment)
+13. [Trade-offs](#13-trade-offs)
+14. [Scaling to 100,000 fans](#14-scaling-to-100000-fans)
+
+## 1. System overview
+
+```mermaid
+flowchart LR
+    subgraph Client["Browser (React PWA)"]
+        UI["Scoreboard, feed, predict,<br/>chat, leaderboard, ask"]
+        SW["Service worker"]
+    end
+
+    subgraph App["App instance (Node.js), run 1 or more"]
+        API["REST API<br/>Express"]
+        HUB["WebSocket hub<br/>/ws"]
+        SIM["Ball simulator<br/>one leader only"]
+    end
+
+    PG[("PostgreSQL<br/>source of truth")]
+    RD[("Redis<br/>pub/sub, rate limits")]
+    LLM["LLM provider<br/>(optional)"]
+
+    UI -- "HTTP" --> API
+    HUB -- "live events" --> UI
+    SW -. "cached scorecard" .-> UI
+    SIM --> PG
+    API --> PG
+    HUB -- "replay" --> PG
+    API <--> RD
+    HUB <--> RD
+    API -. "moderation, ask" .-> LLM
+    SIM -. "commentary, summaries" .-> LLM
 ```
 
-## 2. Runtime Components
-
-### Client
-
-- React 19 single-page application.
-- Vite builds static assets.
-- `useMatchStream` owns REST bootstrapping and WebSocket reconnect state.
-- `useAuth` stores a JWT in local storage and validates it with `/api/auth/me`.
-- Match sections are tabs backed by `Tabs` and mobile bottom navigation.
-- Service worker provides offline shell caching.
-
-### Server
-
-Primary modules:
-
-- `index.js`: process startup and dependency wiring.
-- `app.js`: Express routes, authentication, validation, moderation, and errors.
-- `hub.js`: plain WebSocket rooms, replay, gap healing, and heartbeat.
-- `bus.js`: Redis and local event fan-out abstraction.
-- `matchService.js`: transactional match, ball, prediction, chat, and leaderboard persistence.
-- `engine.js`: pure cricket simulation.
-- `live.js`: autoplay and delivery scheduling.
-- `commentary.js`: deterministic templates and bounded AI commentary.
-- `ask.js`: grounded question intent and answer generation.
-- `moderation.js`: local rules and optional LLM classification.
-- `summary.js`: innings summary generation.
-- `push.js`: VAPID push subscription handling.
-
-### Data Stores
-
-PostgreSQL tables include users, matches, balls, predictions, chat messages, innings summaries, and push subscriptions.
-
-Redis provides pub/sub and shared rate-limit state. The service worker and browser cache cover client offline behavior.
-
-## 3. Real-Time Delivery
-
-1. The client loads match detail and the latest ball tail.
-2. The client opens `/ws?matchId=<id>&since=<lastSeq>`.
-3. The hub enters catch-up mode.
-4. Stored balls are sent in sequence order.
-5. Live events that arrive during catch-up are queued.
-6. Queue entries are checked for gaps and duplicates.
-7. The connection enters live mode.
-8. A 5-second reconciler heals connections that remain behind.
-
-The hub serializes shared payload once and sends the same string to every room participant. Redis broadcasts events to other app instances.
-
-## 4. Sequence and Consistency
-
-Ball writes use a PostgreSQL transaction and a per-match advisory lock based on `balls:<matchId>`.
-
-Within the same transaction, the system:
-
-- Reads the latest match state.
-- Assigns the next sequence number.
-- Inserts the ball.
-- Scores completed-over predictions.
-- Voids predictions in a completed innings.
-- Updates match state and result.
-
-Predictions use the same advisory lock. A prediction that arrives after the first delivery or after the over is otherwise closed is rejected.
-
-## 5. AI and Grounding
-
-### Commentary
-
-Commentary is generated outside the delivery critical path. It is limited to one delivery and bounded by timeout and concurrency. Every number is validated against the source ball record; invalid output falls back to a template.
-
-### Ask the Match
-
-Ask maps questions to fixed, server-side intents. Answers derive from stored stats and recent balls. It refuses unrelated players, history, rules, predictions, or matches.
-
-### Innings Summary
-
-An innings summary uses stored statistics and a fixed highlight shape. Optional LLM text is reworded and validated.
-
-### Moderation
-
-Chat normalization and abuse rules run first. Optional LLM classification is a second layer and fails open only for provider errors while local rules remain active.
-
-## 6. Deployment
-
-Docker Compose runs PostgreSQL 16, Redis 7, two app containers, and Nginx.
-
-- Nginx listens on port 8080.
-- App instances share database and Redis state.
-- Only the elected simulator leader advances the demo match.
-- Sticky WebSocket sessions are not required because Redis carries cross-instance events.
-
-## 7. Security
-
-- JWT secret must be replaced in production.
-- Passwords use bcrypt-compatible hashing.
-- Protected routes require authentication and role checks.
-- API bodies are validated with Zod.
-- Helmet and CORS are enabled.
-- Demo-only accounts use synthetic identities and visible DEMO badges.
-- HLS and YouTube content are optional and must be configured securely.
-
-## 8. Failure Behavior
-
-| Failure | Behavior |
+| Layer | Technology |
 |---|---|
-| WebSocket disconnect | Exponential backoff reconnect using the latest sequence |
-| Redis unavailable | Server-side shared pub/sub or limits degrade according to process configuration |
-| Postgres unavailable | API or boot operations fail and are retried or surfaced |
-| LLM unavailable | Deterministic commentary, Ask, summary, or moderation fallbacks remain available |
-| Network offline | Offline banner appears; cached scorecard shell remains visible |
-| Slow WebSocket consumer | Buffer threshold terminates the socket so it reconnects and replays |
+| Client | React 19, Vite, service worker |
+| Server | Node.js, Express 5, `ws` |
+| Storage | PostgreSQL 16 |
+| Fan-out and limits | Redis 7 (optional for a single instance) |
+| AI | Any OpenAI-compatible endpoint; Groq by default (optional) |
 
-## 9. Source Map
+## 2. Components
 
-| Concern | Primary files |
+| File | Responsibility |
 |---|---|
-| Server startup | `server/src/index.js`, `server/src/config.js` |
-| HTTP routes | `server/src/app.js` |
-| Match and prediction writes | `server/src/matchService.js`, `server/src/predictionLogic.js` |
-| Cricket state | `server/src/engine.js`, `server/src/stats.js` |
-| WebSocket hub | `server/src/hub.js`, `server/src/bus.js` |
-| Live simulator | `server/src/live.js`, `server/src/simulator.js` |
-| Chat moderation | `server/src/moderation.js` |
-| Grounded Ask | `server/src/ask.js`, `server/src/llm.js` |
-| Client boot and stream | `client/src/useMatchStream.js`, `client/src/App.jsx` |
-| Authentication | `client/src/useAuth.jsx`, `server/src/auth.js` |
-| UI components | `client/src/ui.jsx`, `client/src/styles.css` |
-| Database schema | `server/src/schema.sql` |
-| Container topology | `docker-compose.yml`, `nginx.conf` |
+| `server/src/index.js` | Startup and wiring |
+| `server/src/app.js` | HTTP routes, validation, rate limits, errors |
+| `server/src/auth.js` | Password hashing, tokens, roles |
+| `server/src/hub.js` | WebSocket rooms, replay, gap healing, heartbeat |
+| `server/src/bus.js` | Local delivery plus Redis pub/sub |
+| `server/src/simulator.js` | Leader election and ball timing |
+| `server/src/engine.js` | Pure cricket rules, no input or output |
+| `server/src/live.js` | Publishes a saved ball, then starts side tasks |
+| `server/src/matchService.js` | Database transactions and reads |
+| `server/src/stats.js`, `predictionLogic.js` | Scorecard statistics and prediction scoring |
+| `server/src/ask.js` | "Ask the match" |
+| `server/src/commentary.js`, `summary.js`, `llm.js` | AI text and the LLM client |
+| `server/src/moderation.js`, `limiter.js` | Chat safety and rate limiting |
+| `server/src/push.js` | Wicket push notifications |
+| `client/src/useMatchStream.js` | Loading, live stream, reconnect |
+| `client/src/pitch.js`, `VideoPlayer.jsx` | Animated match view |
 
-## 10. REST Request Lifecycle
+## 3. Life of a ball
 
-```text
-Request
-  -> Helmet/CORS/JSON limit
-  -> Zod validation
-  -> Authentication or optional authentication
-  -> Shared/ad hoc rate limit
-  -> Domain operation
-  -> PostgreSQL/Redis
-  -> JSON response
-  -> Existing HttpError middleware on failure
+```mermaid
+sequenceDiagram
+    autonumber
+    participant S as Simulator (leader)
+    participant DB as PostgreSQL
+    participant L as live.js
+    participant R as Redis
+    participant H as Hubs
+    participant F as Fans
+    participant AI as LLM
+
+    S->>DB: BEGIN, lock this match
+    S->>DB: save ball with next seq
+    S->>DB: score the over if complete
+    S->>DB: save match state, COMMIT
+    S->>L: saved ball
+    L->>H: deliver locally
+    L->>R: PUBLISH krik:m:matchId
+    R->>H: other instances
+    H->>F: ball
+    Note over L,F: The ball is already on its way. The rest runs afterwards.
+    L->>AI: one line about this ball (3 s limit)
+    AI-->>L: text, or a template is used
+    L->>F: commentary
+    L->>F: over_result and leaderboard (end of over)
+    L->>F: innings_summary (end of innings)
 ```
 
-Protected operations read roles from the database-backed user record rather than trusting a role in a request or token.
+**Simulator.** Every instance tries to take one PostgreSQL advisory lock. The winner bowls a ball every 2 to 2.8 seconds. If its connection drops, another instance takes over. The `demo` match loops forever.
 
-## 11. WebSocket Event Contract
+## 4. Reconnect and replay
 
-| Event | Purpose |
-|---|---|
-| `ball` | Sequenced delivery and resulting score snapshot |
-| `commentary` | AI or template commentary for a known sequence |
-| `chat` | Moderated persisted fan message |
-| `leaderboard` | Updated fan ranking |
-| `over_result` | Completed-over scoring result |
-| `innings_summary` | Completed innings summary |
-| `match_result` | Final match outcome |
+A client remembers the last `seq` it saw and reconnects with `/ws?matchId=demo&since=<seq>`.
 
-Clients must ignore unknown event types and never infer missing balls from commentary or chat events.
+```mermaid
+sequenceDiagram
+    participant F as Fan
+    participant H as Hub
+    participant DB as PostgreSQL
 
-## 12. Data Model
-
-```text
-users
-  id -> fan/admin identity and password hash
-
-matches
-  id -> title, teams, over limit, loop, status, simulator state
-
-balls
-  match_id + seq -> immutable sequenced deliveries
-  innings + over_no -> cricket grouping
-
-predictions
-  match_id + user_id + innings + over_no -> unique prediction
-
-chat_messages
-  match_id + user_id -> persistent fan message
-
-innings_summaries
-  match_id + innings -> summary and source
-
-push_subscriptions
-  endpoint -> match and subscription payload
+    Note over F: network lost after seq 40
+    F->>H: connect with since=40
+    H->>H: state = catch-up, queue live events
+    H->>DB: balls where seq > 40
+    DB-->>H: 41, 42, 43
+    H-->>F: 41, 42, 43 in order
+    H-->>F: queued events, duplicates dropped
+    H->>H: state = live
+    H-->>F: 44 onwards
 ```
 
-## 13. Transaction Boundaries
+```mermaid
+stateDiagram-v2
+    [*] --> CatchUp: connect
+    CatchUp --> Live: stored balls and queue sent
+    Live --> CatchUp: gap in seq
+    Live --> CatchUp: reconciler finds it behind
+    Live --> Closed: too slow or no heartbeat
+    CatchUp --> Closed: disconnect
+    Closed --> [*]
+```
 
-### Ball transaction
+| Safeguard | Behaviour |
+|---|---|
+| Gap check | A live ball with `seq > last + 1` sends the socket back to catch-up |
+| Reconciler | Every 5 s, heals sockets that stayed behind |
+| Slow reader | More than 2 MB buffered closes the socket; the client replays on return |
+| Long replay | Sent in batches of 500, waiting for each to drain |
+| Server heartbeat | Ping every 25 s; silent sockets are closed |
+| Client heartbeat | Ping every 15 s; 45 s of silence forces a reconnect |
+| Client retry | Exponential backoff, capped at 8 s |
 
-1. Acquire match advisory lock.
-2. Read match state.
-3. Assign sequence.
-4. Insert ball.
-5. Score completed-over predictions.
-6. Resolve or void innings state.
-7. Update match state/result.
-8. Commit.
-9. Publish in live bus.
+## 5. Predictions
 
-### Chat transaction
+Fans predict the runs in the **next over**: `0-5`, `6-10` or `11+`.
 
-1. Validate authentication and body.
-2. Count shared rate limit.
-3. Run moderation.
-4. Insert chat message.
-5. Publish to match bus.
+```mermaid
+stateDiagram-v2
+    [*] --> Open: over is next, no ball yet
+    Open --> Locked: first delivery of the over
+    Locked --> Scored: six legal balls, or innings ends
+    Open --> Voided: innings ends before the over starts
+    Scored --> [*]
+    Voided --> [*]
+```
 
-### Prediction transaction
+| Rule | How it is enforced |
+|---|---|
+| Only the next over is open | `openOver` in `matchService.js`; anything else returns 423 |
+| Locked once the over starts | Prediction and ball writes share one per-match advisory lock |
+| One per fan per over | Unique key `(match_id, user_id, innings, over_no)`; returns 409 |
+| Scoring | Exact bucket 10, adjacent bucket 3, otherwise 0; voided 0 |
 
-1. Acquire match advisory lock.
-2. Verify match, innings, and over state.
-3. Verify no first delivery exists.
-4. Insert unique prediction.
-5. Return success or conflict/lock error.
+## 6. AI and grounding
 
-## 14. Scaling Strategy
+### Ask the match
 
-The current architecture scales horizontally with shared PostgreSQL and Redis services.
+```mermaid
+flowchart TD
+    Q["Fan's question"] --> S{"Do the built-in rules<br/>understand it?"}
+    S -- yes --> C["Server code computes the answer<br/>from stored balls"]
+    S -- no --> K{"LLM configured?"}
+    K -- yes --> M["LLM picks one intent<br/>from a fixed list"]
+    K -- no --> X["Polite refusal"]
+    M -- "known intent" --> C
+    M -- "none" --> X
+    C --> A["Answer"]
+```
 
-Near-term scaling:
+The LLM's own words are never shown. Questions about other players, matches, history or the future are refused.
 
-- Cache recent balls for replay.
-- Move chat writes through bounded batching.
-- Read leaderboard from Redis sorted sets.
-- Queue AI work behind bounded workers.
-- Cache grounded Ask answers until match sequence changes.
-- Shard high-volume Redis channels by match or match range.
+### Other AI uses
 
-Scale limits:
+| Use | Guard | If the AI fails |
+|---|---|---|
+| Commentary | Sees one ball only; every number must appear in that ball's facts; 3 s limit; at most 4 at once | Template line |
+| Innings summary | Exactly 3 highlights; numbers checked against the computed facts | Built from statistics |
+| Moderation | Runs only after the rules pass | Rules alone decide |
 
-- Open WebSockets consume file descriptors and memory.
-- Redis pub/sub does not persist missed events.
-- PostgreSQL remains the replay and consistency source.
-- Reconnect storms amplify replay database reads.
+Each use has its own circuit breaker: three failures pause it for 30 seconds without affecting the others.
 
-## 15. Deployment Readiness
+## 7. Chat
 
-Required production controls:
+```mermaid
+flowchart LR
+    P["POST chat"] --> A{"Signed in?"}
+    A -- no --> E1["401"]
+    A -- yes --> R{"Within 5 per 10 s?"}
+    R -- no --> E2["429 + Retry-After"]
+    R -- yes --> M{"Rules allow it?"}
+    M -- no --> E3["422"]
+    M -- yes --> L{"LLM flags it?"}
+    L -- yes --> E3
+    L -- "no or unavailable" --> S["Save, then broadcast"]
+```
 
-- Strong `JWT_SECRET`.
-- Strong admin credentials.
-- Persistent PostgreSQL storage.
-- Persistent Redis or a managed Redis service.
-- Nginx WebSocket upgrade support.
-- HTTPS for authentication, push, and voice APIs.
-- Health checks that verify process readiness.
-- Secret-backed HLS host policy and VAPID credentials.
+The rate limit is counted before moderation, so spam cannot run up AI calls.
 
-## 16. Architecture Decision Records
+## 8. Data model
 
-### ADR-001: Plain WebSocket instead of Socket.IO
+```mermaid
+erDiagram
+    USERS ||--o{ PREDICTIONS : makes
+    USERS ||--o{ CHAT_MESSAGES : writes
+    MATCHES ||--o{ BALLS : has
+    MATCHES ||--o{ PREDICTIONS : collects
+    MATCHES ||--o{ CHAT_MESSAGES : hosts
+    MATCHES ||--o{ INNINGS_SUMMARIES : produces
+    MATCHES ||..o{ PUSH_SUBSCRIPTIONS : "alerts for"
 
-The contract requires generic WebSocket clients and a plain `/ws` protocol. `ws` is used as the server implementation.
+    USERS {
+        serial id PK
+        text email UK
+        text name
+        text password_hash
+        text role "fan or admin"
+    }
+    MATCHES {
+        text id PK
+        text title
+        int overs_limit
+        text status
+        boolean loop
+        boolean autoplay
+        jsonb sim_state
+        text result
+    }
+    BALLS {
+        bigserial id PK
+        text match_id FK
+        int seq "unique per match"
+        int innings
+        int over_no
+        boolean legal
+        int total_runs
+        boolean wicket
+        jsonb score
+        text commentary
+    }
+    PREDICTIONS {
+        bigserial id PK
+        text match_id FK
+        int user_id FK
+        int innings
+        int over_no
+        text bucket
+        int points "empty until scored"
+    }
+    CHAT_MESSAGES {
+        bigserial id PK
+        text match_id FK
+        int user_id FK
+        text text
+    }
+    INNINGS_SUMMARIES {
+        text match_id PK
+        int innings PK
+        jsonb summary
+        text source
+    }
+    PUSH_SUBSCRIPTIONS {
+        text endpoint PK
+        text match_id
+        jsonb sub
+    }
+```
 
-### ADR-002: PostgreSQL as replay authority
+The diagram shows the main columns; `server/src/schema.sql` is complete.
 
-Redis pub/sub is for fan-out, not durable replay. PostgreSQL holds every sequenced ball and is the gap-healing source.
+## 9. Interfaces
 
-### ADR-003: Advisory lock for ordering
+### REST
 
-The per-match advisory lock is the coordination mechanism for sequence assignment and prediction locking.
+| Method and path | Access | Purpose |
+|---|---|---|
+| `GET /api/health` | Public | `{"status":"ok"}` |
+| `POST /api/auth/signup`, `/login` | Public | Returns token and user |
+| `GET /api/auth/me` | Fan | Current user |
+| `GET /api/matches`, `/:id` | Public | List and scorecard |
+| `GET /api/matches/:id/balls?since=` | Public | Balls after `since` |
+| `POST /api/matches/:id/predictions` | Fan | `{innings, over, bucket}`; `over` starts at 0 |
+| `GET /api/matches/:id/predictions/mine` | Fan | Own predictions |
+| `GET /api/matches/:id/leaderboard` | Public | Ranking |
+| `GET /api/matches/:id/chat` | Public | History |
+| `POST /api/matches/:id/chat` | Fan | Send a message |
+| `POST /api/matches/:id/ask` | Public | `{question}` returns `{answer, source}` |
+| `GET /api/matches/:id/innings/:n/summary` | Public | Innings highlights |
+| `POST /api/matches`, `/:id/simulate` | Admin | Create a match, bowl or pause |
+| `GET /api/push/key`, `POST /api/matches/:id/push` | Public | Wicket alerts |
+| `GET /api/stats` | Public | Instance id and socket count |
 
-### ADR-004: Grounded AI
+### WebSocket events
 
-LLMs may classify intent or reword approved values, but server code controls answer construction and fact selection.
+| `type` | Sent when |
+|---|---|
+| `ball` | A delivery is saved (carries `seq` and score) |
+| `commentary` | Text for a `seq` is ready |
+| `chat` | A message passes moderation |
+| `over_result` | An over is complete |
+| `leaderboard` | Predictions were scored |
+| `innings_summary` | An innings ends |
+| `match_result` | A match that does not loop finishes |
 
-### ADR-005: Progressive UI enhancements
+Only `ball` events are replayed. After reconnecting, the client fetches chat, leaderboard and scorecard over REST.
 
-Voice, push, HLS, YouTube, and PWA features remain optional and must not prevent core match viewing.
+## 10. Security
+
+| Area | Measure |
+|---|---|
+| Passwords | bcrypt hashes |
+| Sessions | Signed JWT (HS256), 7 days, stored in the browser |
+| Roles | Read from the database on every request, never from the token; sign-up creates fans only |
+| Input | Zod validation, 10 KB body limit |
+| Rate limits | Sign-up and login 120 per minute per IP, chat 5 per 10 s, ask 20 per minute |
+| Secrets | Environment variables only; `.env` is ignored by Git; production refuses to start without `JWT_SECRET` |
+| Headers | Helmet |
+
+Known limits: the content security policy is off, CORS accepts any origin, and the login limit is generous.
+
+## 11. Failure behaviour
+
+| Failure | What happens |
+|---|---|
+| Fan loses network | Reconnects with `since` and replays |
+| Redis down | Local delivery continues, rate limits move to memory, the reconciler fills gaps from PostgreSQL |
+| PostgreSQL down | Requests fail and no balls are bowled; `/api/health` does not check the database |
+| LLM down or slow | Templates, built-in question rules and moderation rules |
+| Leader instance dies | Another instance wins the lock |
+| App offline in the browser | Service worker serves the app and the last saved scorecard |
+
+## 12. Deployment
+
+### Local (Docker Compose)
+
+```mermaid
+flowchart TB
+    B["Browser"] -- "localhost:8080" --> N["Nginx"]
+    N --> A1["app1 :3000"]
+    N --> A2["app2 :3000"]
+    A1 --> PG[("PostgreSQL 16")]
+    A2 --> PG
+    A1 <--> RD[("Redis 7")]
+    A2 <--> RD
+```
+
+No sticky sessions are needed: replay comes from the database and live events cross instances through Redis.
+
+### Hosted (Render)
+
+`render.yaml` describes a Docker web service, a PostgreSQL database and a Key Value (Redis-compatible) store. The simulator runs inside the web process, so the service must stay awake.
+
+## 13. Trade-offs
+
+| Decision | Why | What it costs |
+|---|---|---|
+| Plain `ws`, not Socket.IO | The contract needs a standard WebSocket | Reconnect and replay are our own code |
+| Replay from PostgreSQL | Redis pub/sub does not keep messages | Reconnect storms hit the database |
+| One advisory lock per match | Gap-free `seq` and safe prediction locking | Writes for a match run one at a time |
+| Server writes Ask answers | No invented statistics | Fewer kinds of question are answered |
+| Rules before AI moderation | Instant, and works without a provider | Fixed lists miss new abuse |
+| Fail open on AI moderation | Chat survives a provider outage | Some abuse may pass while it is down |
+| Simulator inside the web process | One thing to deploy | The service cannot sleep |
+
+## 14. Scaling to 100,000 fans
+
+Expected order of failure, and the response. These are estimates, not load-test results at that size.
+
+| Order | Bottleneck | Response |
+|---|---|---|
+| 1 | Open sockets and memory per instance | More instances behind a load balancer; raise file limits |
+| 2 | CPU to write each ball to every socket | Already serialised once; spread fans across instances |
+| 3 | Reconnect storm after a deploy | Add random jitter to backoff; cache recent balls in Redis |
+| 4 | Chat and prediction writes | Batch writes; keep the leaderboard in a Redis sorted set |
+| 5 | Redis pub/sub throughput | Shard channels |
+| 6 | AI cost and latency | Cache Ask answers until the next ball |
