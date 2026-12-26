@@ -195,15 +195,24 @@ server/    API, WebSocket hub, simulator, AI, tests, load test
 Docs/      PRD, design, rules, tasks, project notes
 ```
  
-## AI usage log
- 
-| Where | What AI did | How it was checked |
-|---|---|---|
-| Original build | AI coding assistance during implementation | Code review, local runs, API testing |
-| Fixes | Claude reworked Ask grounding, moderation, commentary checks, replay pacing, input limits, offline caching and the next-over rule | Automated and manual tests |
-| Match animation and deployment | Claude assisted | Docker build, container health, local testing |
-| Documentation | Claude wrote and revised the architecture document and README, and ran the tests and load test reported here | Compared against the code |
-| Inside the app | Optional LLM for commentary, question classification, summaries and moderation | Server validation, stored-data grounding, fallbacks |
- 
+## AI Tools & Usage Disclosure
+
+AI tools were used as development assistants throughout the project.
+
+| AI Tool | How it was used |
+|---|---|
+| Claude | Assisted with application implementation, debugging, code improvements, architecture documentation, and test preparation. |
+| ChatGPT | Assisted with understanding requirements, planning implementation, debugging errors, reviewing code, and preparing technical explanations. |
+
+### Developer Responsibility
+
+- Reviewed and tested AI-assisted code before including it in the project.
+- Verified API behavior, authentication, WebSocket communication, predictions, chat, and database operations.
+- Used automated tests and Docker-based local testing to validate functionality.
+- Reviewed the architecture and implementation to understand the decisions and trade-offs.
+- Can explain the implementation, code flow, and design decisions during the technical walkthrough.
+
+AI tools assisted development, but the final implementation, testing, verification, and understanding of the submitted project are the developer's responsibility.
+
 Scoring, sequence numbers and every number in an Ask answer come from server code, not from AI.
  
